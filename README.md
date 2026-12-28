@@ -138,7 +138,7 @@ http.serve(8080, all.over(own.over(app.answer)))
 
 `over` takes the function that answers, so it sees every request. It goes with the other ways to serve, too: `http.serve_tls(443, cert, key, x.over(app.answer))`.
 
-`.around(x.protect)` works as with [throttle](https://github.com/binx-packages/throttle), but `http.Routes` runs what is around a route only when there is a route for the method. So preflights, 404s and 405s don't get there, unless you add a route for `OPTIONS`. **For a page that sends JSON or deletes something, use `over`.**
+`.around(x.protect)` is the same for the routes of an `http.routes()`, and goes with others like [throttle](https://github.com/binx-packages/throttle). It sees preflights, 404s and 405s too, so a page can read why its request failed. On a `.group(...)` it sees everything for the addresses the group has; a 404 for one that nobody has is the whole app's.
 
 ## When it doesn't work
 
@@ -206,7 +206,6 @@ Laravel allows every site until you say otherwise; here nobody is allowed until 
 
 - **It's no protection against other sites' forms.** A browser sends a plain `POST` to your server without asking, and only keeps the answer from the page. Against that there are `same_site` cookies and tokens.
 - **It's no login.** Programs that aren't browsers don't care what these headers say.
-- **`.around` alone doesn't get preflights**: [use `over`](#over-and-protect).
 - **WebSockets** aren't in these rules of browsers: compare `req.header("Origin")` yourself.
 - **The list of places where anybody gets a name** (`github.io`, `co.uk`) has the usual ones, not all 10,000 of [publicsuffix.org](https://publicsuffix.org).
 - **Private networks**: Chrome is replacing this question to the server with one to the person (Local Network Access). The header does no harm there.

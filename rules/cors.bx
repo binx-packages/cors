@@ -43,8 +43,8 @@ type Cors {
     fn(req: http.Request) => self.handled(req, app)
   }
 
-  // Around some routes: `.around(x.protect)`. The routes of http answer OPTIONS
-  // themselves, before this, so for preflights use `over`.
+  // Around the routes of an app or a group: `.around(x.protect)`. It gets
+  // their preflights, 404s and 405s too.
   fn protect(self, req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
     self.handled(req, fn(q: http.Request) => http.answer(next(q)))
   }

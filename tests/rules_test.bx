@@ -251,6 +251,28 @@ fn test_around_the_routes() -> ! {
   assert_eq(allowed(asked), APP)
 }
 
+// With no route for OPTIONS: the app's own answers get there too.
+fn test_around_sees_what_no_route_answers() -> ! {
+  let x = cors.allow([APP])
+  let app = http.routes().get("/menu", menu).around(x.protect)
+  let asked = app.answer(asks(APP, "GET", ""))
+  assert_eq(asked.code, 204)
+  assert_eq(allowed(asked), APP)
+  let nowhere = app.answer(from(APP, "GET", "/nowhere"))
+  assert_eq(nowhere.code, 404)
+  assert_eq(allowed(nowhere), APP)
+  let wrong = app.answer(from(APP, "POST", "/menu"))
+  assert_eq(wrong.code, 405)
+  assert_eq(allowed(wrong), APP)
+
+  // Around a group: its own addresses, whatever the method.
+  let part = http.routes().get("/home", menu).group("/api", http.routes().get("/menu", menu).around(x.protect))
+  assert_eq(allowed(part.answer(from(APP, "GET", "/api/menu"))), APP)
+  assert_eq(allowed(part.answer(from(APP, "POST", "/api/menu"))), APP)
+  assert_eq(allowed(part.answer(from(APP, "GET", "/home"))), "none")
+  assert_eq(allowed(part.answer(from(APP, "GET", "/api/nowhere"))), "none")
+}
+
 // ================================================================ settings that can't be safe
 
 fn test_unsafe_settings_are_refused() {
