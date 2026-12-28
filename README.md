@@ -66,7 +66,7 @@ These are refused, each with a message that says why:
 | | |
 |---|---|
 | `"https://*example.com"` | It's also `https://evil-example.com` |
-| `"https://*.com"`, `"https://*.co.uk"`, `"https://*.github.io"` | Anybody can get a name there |
+| `"https://*.com"`, `"https://*.co.uk"`, `"https://*.github.io"`, `"https://*.s3.amazonaws.com"` | Anybody can get a name there |
 | `"null"` | Every sandboxed frame has that origin, whoever wrote it. `test` never gets it either |
 | `"*"` | Say it with `any_origin: true` |
 | `"app.example.com"`, `"https://app.example.com/"` | No browser writes an origin so: the rule would never fit |

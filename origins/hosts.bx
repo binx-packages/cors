@@ -7,11 +7,9 @@
 */
 
 let HOSTS = [
-  "amazonaws.com",
   "appspot.com",
   "azureedge.net",
   "azurestaticapps.net",
-  "azurewebsites.net",
   "blogspot.com",
   "cloudapp.net",
   "cloudfront.net",
@@ -35,8 +33,6 @@ let HOSTS = [
   "repl.co",
   "replit.app",
   "replit.dev",
-  "run.app",
-  "storage.googleapis.com",
   "surge.sh",
   "translate.goog",
   "trycloudflare.com",
@@ -44,6 +40,24 @@ let HOSTS = [
   "web.app",
   "webflow.io",
   "workers.dev",
+]
+
+// Clouds that put a region or a service before their customers' names:
+// shop.s3.ca-central-1.amazonaws.com. Under these, every depth is everybody's.
+let CLOUDS = [
+  "amazonaws.com",
+  "azurecontainerapps.io",
+  "azurewebsites.net",
+  "backblazeb2.com",
+  "cloudapp.azure.com",
+  "digitaloceanspaces.com",
+  "googleapis.com",
+  "linodeobjects.com",
+  "on.aws",
+  "r2.cloudflarestorage.com",
+  "r2.dev",
+  "run.app",
+  "windows.net",
 ]
 
 // Before a country: co.uk, com.br, qc.ca.
@@ -58,8 +72,12 @@ fn is_shared(host: String) -> Bool {
   if labels.len() < 2 {
     return true
   }
+  for cloud in CLOUDS {
+    if host == cloud or host.ends_with(".{cloud}") or cloud.ends_with(".{host}") {
+      return true
+    }
+  }
   for shared in HOSTS {
-    // Under googleapis.com is storage.googleapis.com, where anybody has files.
     if host == shared or shared.ends_with(".{host}") {
       return true
     }
