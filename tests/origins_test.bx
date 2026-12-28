@@ -1,0 +1,165 @@
+import cors
+import math
+import tests.helping.{allowed, answer, failure, from}
+
+fn says(origin: String) -> String {
+  failure(cors.Settings(origins: [origin], credentials: true))
+}
+
+fn fits(setting: String, origin: String) -> Bool! {
+  let x = cors.allow([setting])
+  allowed(answer(x, from(origin, "GET", "/menu"))) == origin
+}
+
+fn test_what_is_no_origin_is_refused() {
+  let wrong = [
+    ["*", "any_origin: true"],
+    ["null", "sandboxed frame"],
+    ["NULL", "sandboxed frame"],
+    ["", "no scheme"],
+    ["app.example.com", "write it like https://app.example.com"],
+    ["://app.example.com", "no scheme"],
+    ["ht tp://app.example.com", "no browser knows"],
+    ["9p://app.example.com", "no browser knows"],
+    ["https://app.example.com/", "as in https://app.example.com"],
+    ["https://app.example.com/menu", "has a path"],
+    ["https://app.example.com:0", "a port"],
+    ["https://app.example.com:", "a port"],
+    ["https://app.example.com:99999", "a port"],
+    ["https://app.example.com:123456", "a port"],
+    ["https://app.example.com:80a", "a port"],
+    ["https://me@app.example.com", "isn't an origin"],
+    ["https://café.example.com", "xn--"],
+    ["https://app..example.com", "isn't an origin"],
+    ["https://app.example.com.", "isn't an origin"],
+    ["https://", "isn't an origin"],
+    ["https://[::1", "a port"],
+    ["https://[xyz]", "IPv6"],
+    ["https://[1", "IPv6"],
+    ["https://[]", "IPv6"],
+    ["https://*", "anybody's name"],
+    ["https://app.*", "anybody's name"],
+    ["https://example*", "anybody's name"],
+    ["https://*.*.example.com", "two *"],
+    ["https://*example.com", "evil-example.com: write a dot after the *, as in https://*.example.com"],
+    ["https://app*example.com", "evil-example.com"],
+    ["https://*.com", "strangers"],
+    ["https://*.co.uk", "strangers"],
+    ["https://*.qc.ca", "strangers"],
+    ["https://*.github.io", "strangers"],
+    ["https://*-shop.vercel.app", "strangers"],
+    ["https://*.googleapis.com", "strangers"],
+    ["https://*.0.0.1", "numbers"],
+    ["http://app.example.com", "plain http"],
+    ["http://localhost.example.com", "plain http"],
+  ]
+  for one in wrong {
+    let message = says(one[0])
+    assert_eq("{one[0]} {message.contains(one[1])} {message.starts_with("cors: \"{one[0]}\" ")}", "{one[0]} true true")
+  }
+}
+
+fn test_origins_as_a_browser_writes_them() -> ! {
+  for origin in [
+    "https://example.com",
+    "https://app.example.com:8443",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://[::1]:3000",
+    "http://shop.localhost",
+    "https://xn--caf-dma.example.com",
+    "https://my_app.example.com",
+    "chrome-extension://abcdefghijklmnop",
+    "capacitor://localhost",
+    "https://10.0.0.1",
+    "https://[2001:db8::7]",
+  ] {
+    assert_eq(says(origin), "ok")
+    assert_eq("{origin} {fits(origin, origin)}", "{origin} true")
+  }
+  assert_eq(fits("HTTPS://App.Example.com:443", "https://app.example.com"), true)
+  assert_eq(fits("http://example.com:80", "http://example.com"), true)
+  assert_eq(fits("https://example.com:80", "https://example.com:80"), true)
+}
+
+fn test_a_star_is_whole_names() -> ! {
+  let star = "https://*.example.com"
+  for origin in ["https://a.example.com", "https://a.b.example.com", "https://a-1.example.com"] {
+    assert_eq("{origin} {fits(star, origin)}", "{origin} true")
+  }
+  for origin in [
+    "https://example.com",
+    "https://.example.com",
+    "https://a..example.com",
+    "https://evil-example.com",
+    "https://a.example.com.evil.example",
+    "https://evil.example/.example.com",
+    "https://evil.example?.example.com",
+    "https://evil.example#a.example.com",
+    "https://evil.example:80@a.example.com",
+    "https://a.example.com:8443",
+    "https://a.example.com:",
+    "http://a.example.com",
+    "https://A.example.com",
+    "https://é.example.com",
+    "https://",
+    "null",
+    // Not a browser's, and once this got the answer for any site.
+    "*",
+    "",
+  ] {
+    let x = cors.allow([star])
+    assert_eq("{origin} {allowed(answer(x, from(origin, "GET", "/menu")))}", "{origin} none")
+  }
+}
+
+fn test_a_star_inside_a_name_stays_inside_it() -> ! {
+  assert_eq(fits("https://shop-*.example.com", "https://shop-laval.example.com"), true)
+  assert_eq(fits("https://shop-*.example.com", "https://shop-.example.com"), false)
+  assert_eq(fits("https://shop-*.example.com", "https://shop-a.b.example.com"), false)
+  assert_eq(fits("https://*-shop.example.com", "https://laval-shop.example.com"), true)
+  assert_eq(fits("https://*-shop.example.com", "https://a.laval-shop.example.com"), false)
+  assert_eq(fits("https://app.*.example.com", "https://app.ca.example.com"), true)
+  assert_eq(fits("https://*.localhost", "https://shop.localhost"), true)
+  assert_eq(fits("https://*x.localhost", "https://shopx.localhost"), true)
+}
+
+fn test_any_port() -> ! {
+  for origin in ["http://localhost:1", "http://localhost:65535", "http://localhost"] {
+    assert_eq("{origin} {fits("http://localhost:*", origin)}", "{origin} true")
+  }
+  for origin in ["http://localhost:", "http://localhost:0", "http://localhost:65536", "http://localhost:3a", "http://localhost.evil.example:80", "https://localhost:1"] {
+    assert_eq("{origin} {fits("http://localhost:*", origin)}", "{origin} false")
+  }
+  assert_eq(fits("http://[::1]:*", "http://[::1]:3000"), true)
+  assert_eq(fits("http://[::1]:*", "http://[::1"), false)
+  assert_eq(fits("https://*.example.com:*", "https://a.example.com:8443"), true)
+  assert_eq(fits("https://*.example.com:*", "https://a.example.com:8443.evil.example"), false)
+}
+
+// What a * lets in always belongs to example.com, whatever is sent.
+fn test_random_origins_against_a_star() -> ! {
+  let x = cors.allow_with(cors.Settings(origins: ["https://*.example.com", "https://shop-*.example.com:*"], credentials: true))
+  let parts = ["https://", "http://", "example", ".com", ".", "evil", "-", ":", "80", "@", "/", "?", "#", "a", "shop-", "[", "]", "é", "*", ","]
+  var let_in = 0
+  for _i in 0..20_000 {
+    var origin = math.random_int(0, 3) == 0 ? "" : "https://"
+    for _j in 0..math.random_int(0, 7) {
+      origin += parts[math.random_int(0, parts.len() - 1)]
+    }
+    if math.random_int(0, 1) == 0 {
+      origin += ".example.com"
+    }
+    if allowed(answer(x, from(origin, "GET", "/menu"))) == "none" {
+      continue
+    }
+    let_in += 1
+    var host = origin.slice(8, origin.len())
+    host = host.slice(0, host.find(":") ?? host.len())
+    assert_eq("{origin} {origin.starts_with("https://") and host.ends_with(".example.com")}", "{origin} true")
+    for bad in ["@", "/", "?", "#", "[", "é", "*", ",", ".."] {
+      assert_eq("{origin} {host.contains(bad)}", "{origin} false")
+    }
+  }
+  assert_eq(let_in > 100, true)
+}

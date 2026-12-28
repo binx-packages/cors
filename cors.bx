@@ -1,0 +1,15 @@
+/*
+  cors: which other sites may call your web server from a browser.
+
+    import cors
+
+    let x = cors.allow(["https://app.example.com"])
+    http.serve(8080, x.over(app.answer))
+
+  Where things are:
+    origins/    what "https://*.example.com" means, and what is refused
+    rules/      the settings, and the answers
+*/
+
+export rules.cors.{Cors, allow, allow_with}
+export rules.settings.{Method, Settings}

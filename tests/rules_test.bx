@@ -1,0 +1,296 @@
+import cors
+import http
+import tests.helping.{APP, allowed, answer, asks, broken, failure, from, header, menu, shop}
+
+// ================================================================ who may
+
+fn test_a_page_of_an_allowed_site_reads_the_answer() -> ! {
+  let x = cors.allow([APP])
+  let res = answer(x, from(APP, "GET", "/menu"))
+  assert_eq(res.code, 200)
+  assert_eq(allowed(res), APP)
+  assert_eq(header(res, "Vary"), "Origin")
+  assert_eq(header(res, "Access-Control-Allow-Credentials"), "none")
+  assert_eq(header(res, "Access-Control-Expose-Headers"), "none")
+  assert_eq(header(res, "Access-Control-Max-Age"), "none")
+}
+
+fn test_others_get_no_permission_and_caches_know_why() -> ! {
+  let x = cors.allow([APP])
+  for origin in ["https://evil.example", "http://app.example.com", "https://app.example.com:8443", "https://APP.example.com", "null"] {
+    let res = answer(x, from(origin, "GET", "/menu"))
+    assert_eq(res.code, 200)
+    assert_eq(allowed(res), "none")
+    assert_eq(header(res, "Vary"), "Origin")
+  }
+  // A request of the site itself, or of a program: the same Vary, or a cache
+  // would give this answer without permission to the page.
+  let res = answer(x, http.incoming("GET", "/menu"))
+  assert_eq(allowed(res), "none")
+  assert_eq(header(res, "Vary"), "Origin")
+}
+
+fn test_any_origin_is_one_answer_for_all() -> ! {
+  let x = cors.allow_with(cors.Settings(any_origin: true))
+  for req in [from("https://a.example", "GET", "/menu"), from("null", "GET", "/menu"), http.incoming("GET", "/menu")] {
+    let res = answer(x, req)
+    assert_eq(allowed(res), "*")
+    assert_eq(header(res, "Vary"), "none")
+  }
+  assert_eq(allowed(answer(x, asks("https://a.example", "POST", "content-type"))), "*")
+}
+
+fn test_404s_failures_and_logins_have_permission_too() -> ! {
+  let x = cors.allow([APP])
+  for try in [("/nowhere"), ("/broken")] {
+    let res = answer(x, from(APP, "GET", try))
+    assert_eq(res.code, 404)
+    assert_eq(allowed(res), APP)
+  }
+  let locked = answer(x, from(APP, "GET", "/admin/orders"))
+  assert_eq(locked.code, 401)
+  assert_eq(allowed(locked), APP)
+  let other = answer(x, from(APP, "PUT", "/menu"))
+  assert_eq(other.code, 405)
+  assert_eq(allowed(other), APP)
+}
+
+fn test_a_function_decides() -> ! {
+  let test = fn(req: http.Request, origin: String) => origin == "https://{req.header("X-Shop") ?? ""}.example.com"
+  let x = cors.allow_with(cors.Settings(origins: [APP], test: test, vary: ["X-Shop"]))
+  let res = answer(x, from("https://laval.example.com", "GET", "/menu").with_header("X-Shop", "laval"))
+  assert_eq(allowed(res), "https://laval.example.com")
+  assert_eq(header(res, "Vary"), "Origin, X-Shop")
+  assert_eq(allowed(answer(x, from("https://laval.example.com", "GET", "/menu"))), "none")
+  assert_eq(allowed(answer(x, from(APP, "GET", "/menu"))), APP)
+}
+
+fn test_a_function_never_sees_null_nor_rubbish() -> ! {
+  let x = cors.allow_with(cors.Settings(test: fn(_req: http.Request, _origin: String) => true, credentials: true))
+  assert_eq(allowed(answer(x, from("https://a.example", "GET", "/menu"))), "https://a.example")
+  for origin in ["null", "https://a.example, https://b.example", "https://é.example", "a b"] {
+    assert_eq(allowed(answer(x, from(origin, "GET", "/menu"))), "none")
+  }
+}
+
+// ================================================================ asking first
+
+fn test_a_preflight_is_answered() -> ! {
+  let x = cors.allow_with(
+    cors.Settings(origins: [APP], methods: ["DELETE"], headers: ["X-Shop", "Content-Type"], credentials: true, max_age: 3600),
+  )
+  let res = answer(x, asks(APP, "DELETE", "content-type,x-shop"))
+  assert_eq(res.code, 204)
+  assert_eq(res.body, "")
+  assert_eq(allowed(res), APP)
+  assert_eq(header(res, "Access-Control-Allow-Methods"), "DELETE")
+  assert_eq(header(res, "Access-Control-Allow-Headers"), "content-type,x-shop")
+  assert_eq(header(res, "Access-Control-Allow-Credentials"), "true")
+  assert_eq(header(res, "Access-Control-Max-Age"), "3600")
+  assert_eq(header(res, "Access-Control-Allow-Private-Network"), "none")
+  assert_eq(header(res, "Vary"), "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+  assert_eq(header(answer(x, asks(APP, "DELETE", "")), "Access-Control-Allow-Headers"), "none")
+}
+
+fn test_a_preflight_needs_no_route_and_no_login() -> ! {
+  let x = cors.allow([APP])
+  for path in ["/nowhere", "/admin/orders", "/broken"] {
+    let res = answer(x, from(APP, "OPTIONS", path).with_header("Access-Control-Request-Method", "GET"))
+    assert_eq(res.code, 204)
+    assert_eq(allowed(res), APP)
+  }
+}
+
+fn test_a_refused_preflight_says_which_part() -> ! {
+  let x = cors.allow([APP])
+  let tries = [
+    asks("https://evil.example", "GET", ""),
+    asks(APP, "DELETE", ""),
+    asks(APP, "get", ""),
+    asks(APP, "GET", "content-type,x-shop"),
+  ]
+  let says = ["this origin", "this method", "this method", "a header of the request"]
+  for i in 0..tries.len() {
+    let res = answer(x, tries[i])
+    assert_eq(res.code, 403)
+    assert_eq(res.body, "cors: {says[i]} isn't allowed")
+    assert_eq(allowed(res), "none")
+    assert_eq(header(res, "Access-Control-Allow-Methods"), "none")
+    assert_eq(header(res, "Vary"), "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+    assert_eq(x.refusal(tries[i]), res.body)
+  }
+}
+
+fn test_refusal_of_other_requests() -> ! {
+  let x = cors.allow_with(cors.Settings(origins: [APP], paths: ["/api/*"]))
+  assert_eq(x.refusal(from(APP, "GET", "/api/menu")), none)
+  assert_eq(x.refusal(http.incoming("GET", "/api/menu")), none)
+  assert_eq(x.refusal(from("https://evil.example", "GET", "/menu")), none)
+  assert_eq(x.refusal(from("https://evil.example", "GET", "/api/menu")), "cors: this origin isn't allowed")
+}
+
+fn test_any_header_is_not_authorization() -> ! {
+  let any = cors.allow_with(cors.Settings(origins: [APP], methods: ["*"], headers: ["*"]))
+  let res = answer(any, asks(APP, "PURGE", "x-one,x-two"))
+  assert_eq(header(res, "Access-Control-Allow-Methods"), "PURGE")
+  assert_eq(header(res, "Access-Control-Allow-Headers"), "x-one,x-two")
+  assert_eq(answer(any, asks(APP, "GET", "authorization")).code, 403)
+  let named = cors.allow_with(cors.Settings(origins: [APP], headers: ["*", "Authorization"]))
+  assert_eq(answer(named, asks(APP, "GET", "authorization,x-one")).code, 204)
+
+  // Not even "any" writes what isn't a name into an answer.
+  for name in ["x y", "x:y", "é", "x\"", "x\{"] {
+    assert_eq(answer(any, asks(APP, "GET", name)).code, 403)
+    assert_eq(answer(any, asks(APP, name, "")).code, 403)
+  }
+}
+
+fn test_headers_in_several_lines_and_with_spaces() -> ! {
+  let x = cors.allow_with(cors.Settings(origins: [APP], headers: ["X-One", "X-Two"]))
+  var req = asks(APP, "GET", " X-One ,, ")
+  req.head = req.head.slice(0, req.head.len() - 2) + "Access-Control-Request-Headers: x-two\r\n\r\n"
+  assert_eq(header(answer(x, req), "Access-Control-Allow-Headers"), "x-one,x-two")
+  req.head = req.head.slice(0, req.head.len() - 2) + "Access-Control-Request-Headers: x-three\r\n\r\n"
+  assert_eq(answer(x, req).code, 403)
+}
+
+fn test_options_that_ask_nothing_go_to_the_routes() -> ! {
+  let x = cors.allow([APP])
+  let res = answer(x, from(APP, "OPTIONS", "/menu"))
+  assert_eq(header(res, "Allow"), "GET, DELETE, HEAD")
+  assert_eq(allowed(res), APP)
+  let bare = answer(x, http.incoming("OPTIONS", "/menu").with_header("Access-Control-Request-Method", "GET"))
+  assert_eq(header(bare, "Allow"), "GET, DELETE, HEAD")
+}
+
+fn test_private_networks() -> ! {
+  let ask = asks(APP, "GET", "").with_header("Access-Control-Request-Private-Network", "true")
+  let yes = cors.allow_with(cors.Settings(origins: [APP], private_network: true))
+  let res = answer(yes, ask)
+  assert_eq(header(res, "Access-Control-Allow-Private-Network"), "true")
+  assert_eq(header(res, "Vary").ends_with(", Access-Control-Request-Private-Network"), true)
+  assert_eq(header(answer(yes, asks(APP, "GET", "")), "Access-Control-Allow-Private-Network"), "none")
+  assert_eq(header(answer(cors.allow([APP]), ask), "Access-Control-Allow-Private-Network"), "none")
+}
+
+fn test_the_status_and_routes_that_answer_options() -> ! {
+  let old = cors.allow_with(cors.Settings(origins: [APP], status: 200, max_age: 0))
+  let res = answer(old, asks(APP, "GET", ""))
+  assert_eq(res.code, 200)
+  assert_eq(header(res, "Access-Control-Max-Age"), "0")
+
+  let on = cors.allow_with(cors.Settings(origins: [APP], pass_on: true))
+  let passed = answer(on, asks(APP, "GET", ""))
+  assert_eq(header(passed, "Allow"), "GET, DELETE, HEAD")
+  assert_eq(allowed(passed), APP)
+  assert_eq(answer(on, asks("https://evil.example", "GET", "")).code, 403)
+}
+
+// ================================================================ together with the routes
+
+fn test_vary_joins_what_the_route_said() -> ! {
+  let x = cors.allow_with(cors.Settings(origins: [APP], exposed: ["X-Total", "ETag"], vary: ["X-Shop"]))
+  let says = ["Accept-Encoding", "origin , X-SHOP", "*"]
+  let adds = ["Origin, X-Shop", "", ""]
+  for i in 0..says.len() {
+    let app = fn(_req: http.Request) => http.text("").with_header("Vary", says[i])
+    let server = x.over(app)
+    let res = server(from(APP, "GET", "/"))
+    var all: List[String] = []
+    for h in res.headers {
+      if h.name == "Vary" {
+        all.push(h.value)
+      }
+    }
+    assert_eq(all, adds[i] == "" ? [says[i]] : [says[i], adds[i]])
+    assert_eq(header(res, "Access-Control-Expose-Headers"), "X-Total, ETag")
+  }
+
+  let quiet = cors.allow_with(cors.Settings(origins: [APP], pass_on: true))
+  let server = quiet.over(fn(_req: http.Request) => http.text("").with_header("Vary", "*"))
+  assert_eq(header(server(asks(APP, "GET", "")), "Vary"), "*")
+}
+
+fn test_a_route_cannot_say_it_twice() -> ! {
+  let x = cors.allow([APP])
+  let server = x.over(fn(_req: http.Request) => http.text("").with_header("access-control-allow-origin", "*").with_header("X-Kept", "1"))
+  let res = server(from(APP, "GET", "/"))
+  assert_eq(allowed(res), APP)
+  assert_eq(header(res, "X-Kept"), "1")
+  assert_eq(allowed(server(from("https://evil.example", "GET", "/"))), "none")
+}
+
+fn test_only_some_paths() -> ! {
+  let api = cors.allow_with(cors.Settings(origins: [APP], paths: ["/menu", "/api/*"]))
+  assert_eq(allowed(answer(api, from(APP, "GET", "/menu"))), APP)
+  assert_eq(allowed(answer(api, from(APP, "GET", "/api/x"))), APP)
+  let res = answer(api, from(APP, "GET", "/admin/orders"))
+  assert_eq(allowed(res), "none")
+  assert_eq(header(res, "Vary"), "none")
+}
+
+fn test_two_with_paths_of_their_own() -> ! {
+  let app = shop()
+  let one = cors.allow_with(cors.Settings(any_origin: true, paths: ["/menu"]))
+  let two = cors.allow_with(cors.Settings(origins: [APP], paths: ["/admin/*"]))
+  let server = one.over(two.over(app.answer))
+  assert_eq(allowed(server(from(APP, "GET", "/menu"))), "*")
+  assert_eq(allowed(server(from(APP, "GET", "/admin/orders"))), APP)
+  assert_eq(allowed(server(from(APP, "GET", "/broken"))), "none")
+}
+
+fn test_around_the_routes() -> ! {
+  let x = cors.allow([APP])
+  let app = http.routes().get("/menu", menu).get("/broken", broken).on("OPTIONS", "/menu", menu).around(x.protect)
+  assert_eq(allowed(app.answer(from(APP, "GET", "/menu"))), APP)
+  let lost = app.answer(from(APP, "GET", "/broken"))
+  assert_eq(lost.code, 404)
+  assert_eq(allowed(lost), APP)
+  let asked = app.answer(asks(APP, "GET", ""))
+  assert_eq(asked.code, 204)
+  assert_eq(allowed(asked), APP)
+}
+
+// ================================================================ settings that can't be safe
+
+fn test_unsafe_settings_are_refused() {
+  assert_eq(failure(cors.Settings()), "cors: nobody is allowed: name the sites in `origins`")
+  let says = [
+    failure(cors.Settings(any_origin: true, credentials: true)),
+    failure(cors.Settings(any_origin: true, private_network: true)),
+    failure(cors.Settings(any_origin: true, origins: [APP])),
+    failure(cors.Settings(origins: [APP], exposed: ["*"], credentials: true)),
+    failure(cors.Settings(origins: [APP], exposed: ["a b"])),
+    failure(cors.Settings(origins: [APP], headers: ["X-A: b"])),
+    failure(cors.Settings(origins: [APP], vary: [""])),
+    failure(cors.Settings(origins: [APP], max_age: -1)),
+    failure(cors.Settings(origins: [APP], max_age: 86_401)),
+    failure(cors.Settings(origins: [APP], status: 302)),
+    failure(cors.Settings(origins: [APP], status: 100)),
+    failure(cors.Settings(origins: [APP], paths: ["api"])),
+    failure(cors.Settings(origins: ["http://app.example.com"], credentials: true)),
+    failure(cors.Settings(origins: ["http://app.example.com"], private_network: true)),
+  ]
+  let parts = [
+    "act as your visitors",
+    "into your network",
+    "would do nothing",
+    "a header of that name",
+    "`exposed` isn't",
+    "`headers` isn't",
+    "`vary` isn't",
+    "`max_age` goes",
+    "`max_age` goes",
+    "`status` goes",
+    "`status` goes",
+    "doesn't start with /",
+    "plain http",
+    "plain http",
+  ]
+  for i in 0..parts.len() {
+    assert_eq("{i} {says[i].contains(parts[i])}", "{i} true")
+  }
+  assert_eq(failure(cors.Settings(origins: ["http://app.example.com"], credentials: true, http_origins: true)), "ok")
+  assert_eq(failure(cors.Settings(origins: ["http://app.example.com"])), "ok")
+  assert_eq(failure(cors.Settings(any_origin: true, exposed: ["*"])), "ok")
+}

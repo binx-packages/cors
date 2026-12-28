@@ -1,0 +1,66 @@
+import cors
+import http
+
+let APP = "https://app.example.com"
+
+fn menu(_req: http.Request) -> http.Response! {
+  http.json(["poutine", "tourtière"])
+}
+
+fn broken(_req: http.Request) -> http.Response! {
+  NotFound("no such order")
+}
+
+fn logged_in(req: http.Request) -> ! {
+  if (req.header("Authorization") ?? "") == "" {
+    return Unauthorized("log in first")
+  }
+}
+
+fn shop() -> http.Routes {
+  http.routes()
+    .get("/menu", menu)
+    .delete("/menu", menu)
+    .get("/broken", broken)
+    .group("/admin", http.routes().get("/orders", menu).before(logged_in))
+}
+
+// A request of a page of `origin`.
+fn from(origin: String, method: String, path: String) -> http.Request {
+  http.incoming(method, path).with_header("Origin", origin)
+}
+
+// The question before one.
+fn asks(origin: String, method: String, headers: String) -> http.Request {
+  let req = from(origin, "OPTIONS", "/menu").with_header("Access-Control-Request-Method", method)
+  headers == "" ? req : req.with_header("Access-Control-Request-Headers", headers)
+}
+
+fn answer(x: cors.Cors, req: http.Request) -> http.Response {
+  let app = shop()
+  let server = x.over(app.answer)
+  server(req)
+}
+
+// A header of the answer, "none" when it isn't there and "twice" when it's there twice.
+fn header(res: http.Response, name: String) -> String {
+  var out = "none"
+  for h in res.headers {
+    if h.name.lower() == name.lower() {
+      out = out == "none" ? h.value : "twice"
+    }
+  }
+  out
+}
+
+fn allowed(res: http.Response) -> String {
+  header(res, "Access-Control-Allow-Origin")
+}
+
+// The message of the failure, or "ok".
+fn failure(settings: cors.Settings) -> String {
+  match cors.allow_with(settings) {
+    ok(_) -> "ok"
+    err(e) -> e.message
+  }
+}

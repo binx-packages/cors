@@ -1,0 +1,66 @@
+/*
+  shop.bx: the API of a Montreal café, which its own app and its partners call
+  from a browser.
+
+    cd examples
+    binx run shop.bx           shows what some requests get
+    binx run shop.bx serve     serves on port 21800
+*/
+
+import cors
+import http
+import os
+
+fn menu(_req: http.Request) -> http.Response! {
+  http.json(["latte", "croissant", "bagel"])
+}
+
+fn orders(_req: http.Request) -> http.Response! {
+  http.json([1042, 1043])
+}
+
+fn logged_in(req: http.Request) -> ! {
+  if (req.cookie("session").text() ?? "") != "s3ssion" {
+    return Unauthorized("log in first")
+  }
+}
+
+fn server() -> (fn(http.Request) -> http.Response)! {
+  let account = http.routes().get("/orders", orders).delete('/orders/{id}', orders).before(logged_in)
+  let app = http.routes().get("/menu", menu).group("/account", account)
+
+  // The menu is for everybody, the account only for the café's own app, which
+  // sends the visitor's cookie.
+  let all = cors.allow_with(cors.Settings(any_origin: true, paths: ["/menu"]))
+  let own = cors.allow_with(
+    cors.Settings(
+      origins: ["https://app.example.com", "http://localhost:*"],
+      methods: ["GET", "DELETE"],
+      credentials: true,
+      paths: ["/account/*"],
+    ),
+  )
+  all.over(own.over(app.answer))
+}
+
+fn show(server: fn(http.Request) -> http.Response, req: http.Request) {
+  let res = server(req)
+  print("{req.method} {req.path} from {req.header("Origin") ?? "nowhere"}: {res.code}")
+  for h in res.headers {
+    print("    {h.name}: {h.value}")
+  }
+}
+
+fn main() -> ! {
+  let cafe = server()
+  if os.args().contains("serve") {
+    http.serve(21800, cafe)
+    return
+  }
+
+  show(cafe, http.incoming("GET", "/menu").with_header("Origin", "https://blog.example.com"))
+
+  let asks = http.incoming("OPTIONS", "/account/orders/1042").with_header("Access-Control-Request-Method", "DELETE")
+  show(cafe, asks.with_header("Origin", "https://app.example.com"))
+  show(cafe, asks.with_header("Origin", "https://evil.example"))
+}

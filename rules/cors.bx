@@ -1,0 +1,389 @@
+/*
+  cors: the answers to browsers that ask for another site.
+
+  A browser lets a page of https://app.example.com read what your server says
+  only if the answer has the header Access-Control-Allow-Origin with that name.
+  For anything a plain form couldn't do (a DELETE, JSON, a header of your own)
+  it asks first, with OPTIONS: the preflight. The rules are those of the Fetch
+  standard, https://fetch.spec.whatwg.org/#http-cors-protocol.
+*/
+
+import http
+import origins.origin.{Pattern, read}
+import rules.settings.{Settings}
+
+let ORIGIN = "Access-Control-Allow-Origin"
+
+let WHO = "cors: this origin isn't allowed"
+
+// What a preflight's answer depends on.
+let ASKED = ["Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers"]
+
+type Cors {
+  private settings: Settings
+  private exact: Map[String, Bool]
+  private patterns: List[Pattern]
+  private methods: Map[String, Bool]
+  private any_method: Bool
+  private names: Map[String, Bool]
+  private any_name: Bool
+  private exposed: String
+
+  // The Vary of preflights, and of all other answers.
+  private asked: Dependence
+  private varies: Dependence
+
+  // ---- for a server
+
+  // Around a whole server, whatever is in it: routes, 404s, failures and
+  // checks that ask for a login.
+  //
+  //   http.serve(8080, x.over(app.answer))
+  fn over(self, app: fn(http.Request) -> http.Response) -> fn(http.Request) -> http.Response {
+    fn(req: http.Request) => self.handled(req, app)
+  }
+
+  // Around some routes: `.around(x.protect)`. The routes of http answer OPTIONS
+  // themselves, before this, so for preflights use `over`.
+  fn protect(self, req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+    self.handled(req, fn(q: http.Request) => http.answer(next(q)))
+  }
+
+  // Why a browser won't let the page have the answer to this request, or none:
+  // for the log, and for tests.
+  fn refusal(self, req: http.Request) -> String? {
+    if not self.covers(req.path) {
+      return none
+    }
+    let ask = asked(req)
+    if ask.method != "" {
+      return self.refused(req, ask)
+    }
+    if ask.origin == "" or self.allows(req, ask.origin) {
+      return none
+    }
+    WHO
+  }
+
+  // ---- inside
+
+  private fn handled(self, req: http.Request, next: fn(http.Request) -> http.Response) -> http.Response {
+    if not self.covers(req.path) {
+      return next(req)
+    }
+    if req.method == "OPTIONS" {
+      let ask = asked(req)
+      if ask.method != "" {
+        return self.preflight(req, ask, next)
+      }
+    }
+
+    var res = next(req)
+    let origin = self.settings.any_origin ? "*" : req.header("Origin") ?? ""
+    let allowed = self.settings.any_origin or (origin != "" and self.allows(req, origin))
+    var headers = without_ours(res.headers)
+    let varies = varied(headers, self.varies)
+    if varies != "" {
+      headers.push(http.Header("Vary", varies))
+    }
+    if allowed {
+      headers.push(http.Header(ORIGIN, origin))
+      if self.settings.credentials {
+        headers.push(http.Header("Access-Control-Allow-Credentials", "true"))
+      }
+      if self.exposed != "" {
+        headers.push(http.Header("Access-Control-Expose-Headers", self.exposed))
+      }
+    }
+    res.headers = headers
+    res
+  }
+
+  // The browser asks whether it may send a request. It sends no cookies and no
+  // login with the question, so nothing else must stand before the answer.
+  private fn preflight(self, req: http.Request, ask: Ask, next: fn(http.Request) -> http.Response) -> http.Response {
+    let why = self.refused(req, ask)
+    var res = if self.settings.pass_on { next(req) } else { http.text(why ?? "").status(self.settings.status) }
+    var headers = without_ours(res.headers)
+    let varies = varied(headers, self.asked)
+    if varies != "" {
+      headers.push(http.Header("Vary", varies))
+    }
+
+    match why {
+      some(_) -> {
+        // Any status outside 200 to 299 is a no.
+        // https://fetch.spec.whatwg.org/#cors-preflight-fetch-0
+        res.code = 403
+      }
+      none -> {
+        headers.push(http.Header(ORIGIN, self.settings.any_origin ? "*" : ask.origin))
+        // Only what was asked: enough for the browser, and nobody learns the rest.
+        headers.push(http.Header("Access-Control-Allow-Methods", ask.method))
+        if ask.names.len() > 0 {
+          headers.push(http.Header("Access-Control-Allow-Headers", ask.names.join(",")))
+        }
+        if self.settings.credentials {
+          headers.push(http.Header("Access-Control-Allow-Credentials", "true"))
+        }
+        if ask.private_network and self.settings.private_network {
+          // https://wicg.github.io/private-network-access/
+          headers.push(http.Header("Access-Control-Allow-Private-Network", "true"))
+        }
+        headers.push(http.Header("Access-Control-Max-Age", "{self.settings.max_age}"))
+      }
+    }
+    res.headers = headers
+    res
+  }
+
+  private fn refused(self, req: http.Request, ask: Ask) -> String? {
+    if not self.allows(req, ask.origin) {
+      return WHO
+    }
+    if not self.takes_method(ask.method) {
+      return "cors: this method isn't allowed"
+    }
+    for name in ask.names {
+      if not self.takes_header(name) {
+        return "cors: a header of the request isn't allowed"
+      }
+    }
+    none
+  }
+
+  private fn covers(self, path: String) -> Bool {
+    if self.settings.paths.len() == 0 {
+      return true
+    }
+    for pattern in self.settings.paths {
+      if http.matches(pattern, path) {
+        return true
+      }
+    }
+    false
+  }
+
+  // The origin is compared as it came: the browser writes it in one way only.
+  // https://fetch.spec.whatwg.org/#cors-check
+  private fn allows(self, req: http.Request, origin: String) -> Bool {
+    if self.settings.any_origin or (self.exact[origin] ?? false) {
+      return true
+    }
+    for pattern in self.patterns {
+      if pattern.fits(origin) {
+        return true
+      }
+    }
+    match self.settings.test {
+      // "null" is every sandboxed frame there is, so nobody gets to allow it.
+      some(test) -> origin != "null" and is_clean(origin) and test(req, origin)
+      none -> false
+    }
+  }
+
+  private fn takes_method(self, method: String) -> Bool {
+    (self.methods[method] ?? false) or (self.any_method and is_token(method))
+  }
+
+  // Authorization has to be named, "*" isn't enough:
+  // https://fetch.spec.whatwg.org/#cors-non-wildcard-request-header-name
+  private fn takes_header(self, name: String) -> Bool {
+    (self.names[name] ?? false) or (self.any_name and name != "authorization" and is_token(name))
+  }
+}
+
+// ================================================================ reading a request
+
+// What a browser asks before it sends the page's request. `method` is "" when it
+// doesn't ask: https://fetch.spec.whatwg.org/#cors-preflight-request
+type Ask {
+  origin: String = ""
+  method: String = ""
+
+  // The headers that the page wants to send, in small letters. Some gateways
+  // make several lines of the browser's one.
+  names: List[String] = []
+  private_network: Bool = false
+}
+
+private fn asked(req: http.Request) -> Ask {
+  var ask = Ask()
+  if req.method != "OPTIONS" {
+    ask.origin = req.header("Origin") ?? ""
+    return ask
+  }
+  for h in req.headers() {
+    if h.name == "origin" {
+      ask.origin = h.value
+    } else if h.name == "access-control-request-method" {
+      ask.method = h.value
+    } else if h.name == "access-control-request-private-network" {
+      ask.private_network = h.value == "true"
+    } else if h.name == "access-control-request-headers" {
+      for part in h.value.split(",") {
+        let name = part.trim().lower()
+        if name != "" {
+          ask.names.push(name)
+        }
+      }
+    }
+  }
+  if ask.origin == "" {
+    ask.method = ""
+  }
+  ask
+}
+
+// A name by the rules of HTTP (RFC 9110, 5.6.2).
+private fn is_token(text: String) -> Bool {
+  for i in 0..text.len() {
+    let c = text.byte(i)
+    if c < 33 or c > 126 or "\"(),/:;<=>?@[\\]\{\}".contains(text.slice(i, i + 1)) {
+      return false
+    }
+  }
+  text != ""
+}
+
+// Nothing in an origin but what can be in one.
+private fn is_clean(origin: String) -> Bool {
+  for i in 0..origin.len() {
+    let c = origin.byte(i)
+    if c < 33 or c > 126 or c == 44 {
+      return false
+    }
+  }
+  true
+}
+
+// ================================================================ writing an answer
+
+// The headers of a route, without those that only this package may say: twice
+// the same one, and the browser refuses the answer.
+private fn without_ours(headers: List[http.Header]) -> List[http.Header] {
+  var out: List[http.Header] = []
+  for h in headers {
+    if not h.name.lower().starts_with("access-control-") {
+      out.push(h)
+    }
+  }
+  out
+}
+
+// The headers of a request that an answer depends on, and the same as one text.
+type Dependence {
+  names: List[String]
+  text: String
+}
+
+// What a Vary has to say besides what the route already said, or "".
+// https://fetch.spec.whatwg.org/#cors-protocol-and-http-caches
+private fn varied(headers: List[http.Header], on: Dependence) -> String {
+  var said = ""
+  for h in headers {
+    if h.name.lower() == "vary" {
+      said = "{said},{h.value.lower().replace(" ", "")},"
+    }
+  }
+  if said == "" {
+    return on.text
+  }
+  var out: List[String] = []
+  for name in on.names {
+    if not said.contains(",{name.lower()},") and not said.contains(",*,") {
+      out.push(name)
+    }
+  }
+  out.join(", ")
+}
+
+// ================================================================ from the settings
+
+private fn checked_name(name: String, what: String) -> String! {
+  if name != "*" and not is_token(name) {
+    return Invalid("cors: \"{name}\" in `{what}` isn't the name of a header")
+  }
+  name.lower()
+}
+
+/*
+  Checks the settings and makes them ready. What can't be safe is an error
+  here, when the program starts.
+*/
+fn allow_with(settings: Settings) -> Cors! {
+  let s = settings
+  let tests = match s.test {
+    some(_) -> true
+    none -> false
+  }
+  if s.origins.len() == 0 and not s.any_origin and not tests {
+    return Invalid("cors: nobody is allowed: name the sites in `origins`")
+  }
+  if s.any_origin and s.origins.len() > 0 {
+    return Invalid("cors: `any_origin` lets every site in, so `origins` would do nothing: keep one of the two")
+  }
+  // https://fetch.spec.whatwg.org/#cors-protocol-and-credentials
+  if s.any_origin and s.credentials {
+    return Invalid("cors: `any_origin` together with `credentials` would let every site act as your visitors: name the sites in `origins`")
+  }
+  if s.any_origin and s.private_network {
+    return Invalid("cors: `any_origin` together with `private_network` would let every site into your network: name the sites in `origins`")
+  }
+  if s.max_age < 0 or s.max_age > 86_400 {
+    return Invalid("cors: `max_age` goes from 0 to 86400 seconds, the most that a browser keeps")
+  }
+  if s.status < 200 or s.status > 299 {
+    return Invalid("cors: `status` goes from 200 to 299: anything else is a no to the browser")
+  }
+  for path in s.paths {
+    if not path.starts_with("/") {
+      return Invalid("cors: \"{path}\" in `paths` doesn't start with /")
+    }
+  }
+
+  let careful = (s.credentials or s.private_network) and not s.http_origins
+  var exact: Map[String, Bool] = {}
+  var patterns: List[Pattern] = []
+  for text in s.origins {
+    let meaning = read(text, careful)
+    match meaning {
+      One(origin) -> {
+        exact[origin] = true
+      }
+      Many(pattern) -> patterns.push(pattern)
+    }
+  }
+
+  var methods: Map[String, Bool] = {}
+  for method in s.methods {
+    methods[method.text()] = true
+  }
+  var names: Map[String, Bool] = {}
+  for name in s.headers {
+    names[checked_name(name, "headers")] = true
+  }
+  var varies: List[String] = s.any_origin ? [] : ["Origin"]
+  var asked = ASKED
+  if s.private_network {
+    asked.push("Access-Control-Request-Private-Network")
+  }
+  for name in s.vary {
+    let _ = checked_name(name, "vary")
+    varies.push(name)
+    asked.push(name)
+  }
+  for name in s.exposed {
+    // https://fetch.spec.whatwg.org/#http-new-header-syntax
+    if checked_name(name, "exposed") == "*" and s.credentials {
+      return Invalid("cors: with `credentials` a \"*\" in `exposed` means a header of that name: name the headers")
+    }
+  }
+
+  Cors(s, exact, patterns, methods, methods["*"] ?? false, names, names["*"] ?? false, s.exposed.join(", "), Dependence(asked, asked.join(", ")), Dependence(varies, varies.join(", ")))
+}
+
+// These sites may send GET, HEAD and POST, without cookies.
+fn allow(origins: List[String]) -> Cors! {
+  allow_with(Settings(origins: origins))
+}

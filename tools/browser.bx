@@ -1,0 +1,128 @@
+/*
+  browser: asks a real browser whether it agrees. tools/browser.sh runs it.
+
+  A page makes 288 calls to a server with six settings, from three places: a
+  site that is allowed, another one, and a sandboxed frame, whose origin is
+  "null". What the browser let through is compared with what this package says.
+*/
+
+import cors
+import fs
+import http
+import json
+
+let FRIEND = "http://localhost:21851"
+
+type Try {
+  origin: String
+  rule: Int
+  method: String
+  header: String
+  value: String
+  credentials: Bool
+}
+
+type Outcome {
+  // Whether the page got the answer, and the header X-Total in it.
+  passed: Bool
+  total: Bool
+}
+
+fn rules() -> List[cors.Settings] {
+  [
+    cors.Settings(origins: [FRIEND]),
+    cors.Settings(any_origin: true, headers: ["Authorization"]),
+    cors.Settings(origins: [FRIEND], credentials: true, methods: ["GET", "PUT", "DELETE"], headers: ["X-One", "Authorization"], exposed: ["X-Total"]),
+    cors.Settings(origins: ["http://localhost:*"], methods: ["*"], headers: ["*"], exposed: ["*"]),
+    cors.Settings(origins: ["https://app.example.com"]),
+    cors.Settings(test: fn(_req: http.Request, _origin: String) => true, credentials: true, headers: ["Content-Type"]),
+  ]
+}
+
+fn tries(origin: String) -> List[Try] {
+  var out: List[Try] = []
+  for rule in 0..6 {
+    for method in ["GET", "POST", "PUT", "DELETE", "PATCH", "PURGE"] {
+      for header in [["", ""], ["X-One", "1"], ["Authorization", "Bearer x"], ["Content-Type", "application/json"]] {
+        for credentials in [false, true] {
+          out.push(Try(origin, rule, method, header[0], header[1], credentials))
+        }
+      }
+    }
+  }
+  out
+}
+
+// What should happen, by the Fetch standard and this package's answer.
+fn expected(x: cors.Cors, settings: cors.Settings, t: Try) -> Bool {
+  if t.credentials and not settings.credentials {
+    return false
+  }
+  if t.header != "" or not ["GET", "POST"].contains(t.method) {
+    var ask = http.incoming("OPTIONS", "/").with_header("Origin", t.origin).with_header("Access-Control-Request-Method", t.method)
+    if t.header != "" {
+      ask = ask.with_header("Access-Control-Request-Headers", t.header.lower())
+    }
+    match x.refusal(ask) {
+      some(_) -> return false
+      none -> {}
+    }
+  }
+  match x.refusal(http.incoming(t.method, "/").with_header("Origin", t.origin)) {
+    some(_) -> false
+    none -> true
+  }
+}
+
+fn show(_req: http.Request) -> http.Response! {
+  http.html(whole())
+}
+
+@trusted(html)
+fn whole() -> String! {
+  fs.read("page.html")
+}
+
+fn page() -> http.Routes {
+  http.routes()
+    .get("/", show)
+    .get("/frame", show)
+    .get("/tries", fn(req: http.Request) => http.json(tries(req.query_string)))
+    .post("/done", done)
+}
+
+fn done(req: http.Request) -> http.Response! {
+  let outcomes: List[Outcome] = json.decode(req.body)
+  let all = tries(req.query_string)
+  let settings = rules()
+  var passed = 0
+  var wrong = 0
+  for i in 0..all.len() {
+    let t = all[i]
+    let x = cors.allow_with(settings[t.rule])
+    let should = expected(x, settings[t.rule], t)
+    let total = should and settings[t.rule].exposed.len() > 0
+    if outcomes[i].passed != should or outcomes[i].total != total {
+      wrong += 1
+      print("WRONG rule {t.rule}, {t.method} {t.header} credentials {t.credentials}: the browser says {outcomes[i].passed} {outcomes[i].total}")
+    }
+    passed += should ? 1 : 0
+  }
+  print("{req.query_string}: {all.len()} calls, {passed} let through, {wrong} not as expected")
+  http.text("")
+}
+
+fn main() -> ! {
+  let settings = rules()
+  var api = fn(_req: http.Request) => http.text("bonjour").with_header("X-Total", "5")
+  for i in 0..settings.len() {
+    var s = settings[i]
+    s.paths = ["/{i}/*"]
+    api = cors.allow_with(s).over(api)
+  }
+  let friend = page()
+  let server = api
+  let _ = spawn http.serve(21850, server)
+  let _ = spawn friend.serve(21851)
+  friend.serve(21852)
+}

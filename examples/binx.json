@@ -1,0 +1,11 @@
+{
+  "name": "cors_examples",
+  "dependencies": {
+    "cors": ".."
+  },
+  "permissions": {
+    "cors": [
+      "network"
+    ]
+  }
+}

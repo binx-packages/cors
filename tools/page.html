@@ -1,0 +1,40 @@
+<!doctype html>
+<title>cors</title>
+<body>
+<script>
+  const api = "http://127.0.0.1:21850"
+  const json = async (address) => (await fetch(address)).json()
+  const send = (origin, outcomes) => fetch("/done?" + origin, {method: "POST", body: JSON.stringify(outcomes)})
+
+  async function run(tries) {
+    const out = []
+    for (const t of tries) {
+      try {
+        const res = await fetch(`${api}/${t.rule}/menu`, {
+          method: t.method,
+          headers: t.header ? {[t.header]: t.value} : {},
+          credentials: t.credentials ? "include" : "omit",
+        })
+        out.push({passed: true, total: res.headers.get("X-Total") !== null})
+      } catch {
+        out.push({passed: false, total: false})
+      }
+    }
+    return out
+  }
+
+  if (location.pathname === "/frame") {
+    // Its origin is "null", so it can't fetch the list: the page around it does.
+    onmessage = async (e) => parent.postMessage(await run(e.data), "*")
+  } else {
+    (async () => {
+      await send(location.origin, await run(await json("/tries?" + location.origin)))
+      const frame = document.createElement("iframe")
+      frame.sandbox = "allow-scripts"
+      frame.src = "/frame"
+      frame.onload = async () => frame.contentWindow.postMessage(await json("/tries?null"), "*")
+      onmessage = (e) => send("null", e.data)
+      if (location.port === "21851") document.body.append(frame)
+    })()
+  }
+</script>

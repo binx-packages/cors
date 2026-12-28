@@ -1,0 +1,14 @@
+[package]
+name = "bench"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+futures = "0.3"
+http = "1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["cors"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

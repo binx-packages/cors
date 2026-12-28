@@ -1,0 +1,80 @@
+/*
+  settings: what may be said about other sites. Everything not said is refused.
+*/
+
+import http
+
+// The methods a page can use. CONNECT, TRACE and TRACK aren't here: browsers
+// never send them (https://fetch.spec.whatwg.org/#forbidden-method).
+enum Method {
+  Get = "GET"
+  Head = "HEAD"
+  Post = "POST"
+  Put = "PUT"
+  Patch = "PATCH"
+  Delete = "DELETE"
+  Options = "OPTIONS"
+  Query = "QUERY"
+  Purge = "PURGE"
+  Copy = "COPY"
+  Move = "MOVE"
+  Lock = "LOCK"
+  Unlock = "UNLOCK"
+  Mkcol = "MKCOL"
+  Propfind = "PROPFIND"
+  Proppatch = "PROPPATCH"
+  Report = "REPORT"
+  Search = "SEARCH"
+  AnyMethod = "*"
+}
+
+type Settings {
+  // The sites that may call: "https://app.example.com", and with one * for a
+  // part of the name, "https://*.example.com", or for the port,
+  // "http://localhost:*".
+  origins: List[String] = []
+
+  // Every site there is: for what everybody may read. Never with
+  // `credentials` nor `private_network`.
+  any_origin: Bool = false
+
+  // Decides on the sites that `origins` doesn't have, with the request and the
+  // origin. Name in `vary` the headers it reads.
+  test: (fn(http.Request, String) -> Bool)? = none
+
+  // Whether sites on plain http may come with `credentials` or
+  // `private_network`. localhost always may.
+  http_origins: Bool = false
+
+  // GET, HEAD and POST need no permission in most cases: a browser sends them
+  // whatever is said here (https://fetch.spec.whatwg.org/#cors-safelisted-method).
+  methods: List[Method] = [Get, Head, Post]
+
+  // The headers that a page may send. "*" is any, except Authorization.
+  headers: List[String] = ["Accept", "Content-Type", "X-Requested-With"]
+
+  // The headers of the answer that a page may read, besides the usual ones.
+  exposed: List[String] = []
+
+  // Whether cookies and logins come along.
+  credentials: Bool = false
+
+  // For how many seconds a browser remembers what it was told. 0: not at all.
+  max_age: Int = 600
+
+  // Whether a public site may call this server inside a private network.
+  private_network: Bool = false
+
+  // Only these addresses, such as "/api/*". None: all.
+  paths: List[String] = []
+
+  // More headers that the answers depend on, for caches.
+  vary: List[String] = []
+
+  // The status of the answer to a browser that asks first. Some old ones want 200.
+  status: Int = 204
+
+  // Whether that question goes on to the routes too, for those that answer
+  // OPTIONS themselves.
+  pass_on: Bool = false
+}

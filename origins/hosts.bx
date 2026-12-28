@@ -1,0 +1,68 @@
+/*
+  hosts: domains under which anybody can get a name of their own. A pattern
+  such as https://*.github.io would let all of them in.
+
+  These are the ones people write by mistake, not all there are: the whole list
+  (publicsuffix.org) has 10,000 and changes every week.
+*/
+
+let HOSTS = [
+  "amazonaws.com",
+  "appspot.com",
+  "azureedge.net",
+  "azurestaticapps.net",
+  "azurewebsites.net",
+  "blogspot.com",
+  "cloudapp.net",
+  "cloudfront.net",
+  "deno.dev",
+  "firebaseapp.com",
+  "fly.dev",
+  "github.dev",
+  "github.io",
+  "gitlab.io",
+  "glitch.me",
+  "herokuapp.com",
+  "lovable.app",
+  "myshopify.com",
+  "netlify.app",
+  "ngrok.app",
+  "ngrok.io",
+  "ngrok-free.app",
+  "onrender.com",
+  "pages.dev",
+  "railway.app",
+  "repl.co",
+  "replit.app",
+  "replit.dev",
+  "run.app",
+  "storage.googleapis.com",
+  "surge.sh",
+  "translate.goog",
+  "trycloudflare.com",
+  "vercel.app",
+  "web.app",
+  "webflow.io",
+  "workers.dev",
+]
+
+// Before a country: co.uk, com.br, qc.ca.
+let SECOND = ["ac", "co", "com", "edu", "gc", "go", "gob", "gouv", "gov", "gub", "ne", "net", "nom", "on", "or", "org", "qc"]
+
+// Whether people who have nothing to do with each other get names under `host`.
+fn is_shared(host: String) -> Bool {
+  if host == "localhost" {
+    return false
+  }
+  let labels = host.split(".")
+  if labels.len() < 2 {
+    return true
+  }
+  for shared in HOSTS {
+    // Under googleapis.com is storage.googleapis.com, where anybody has files.
+    if host == shared or shared.ends_with(".{host}") {
+      return true
+    }
+  }
+  labels.len() == 2 and labels[1].len() == 2 and SECOND.contains(labels[0])
+}

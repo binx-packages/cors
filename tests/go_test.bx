@@ -1,0 +1,95 @@
+/*
+  5,000 random settings and requests, with what Go's rs/cors answers to them
+  (tools/go makes the file). Where the two differ, on purpose:
+
+    - To a request with a method that isn't in the list, rs/cors gives no
+      permission. This package does: the browser asked before a PUT, and it
+      doesn't ask for a GET or a POST, so by then the request was made, and the
+      page would only not learn how it went.
+    - With any origin, this package's answer is the same for all, so it has no
+      Vary, and it's there without an Origin too.
+*/
+
+import cors
+import fs
+import json
+import tests.helping.{answer, header}
+import http
+
+type Try {
+  origins: List[String]
+  any_origin: Bool
+  methods: List[cors.Method]
+  headers: List[String]
+  exposed: List[String]
+  credentials: Bool
+  max_age: Int
+  private_network: Bool
+  method: String
+  origin: String
+  ask_method: String
+  ask_headers: String
+  ask_private: Bool
+  answer: Map[String, String]
+}
+
+let NAMES = [
+  "access-control-allow-origin",
+  "access-control-allow-credentials",
+  "access-control-expose-headers",
+  "access-control-allow-methods",
+  "access-control-allow-headers",
+  "access-control-allow-private-network",
+  "access-control-max-age",
+  "vary",
+]
+
+fn test_the_same_answers_as_go() -> ! {
+  var same = 0
+  for line in fs.read("tests/data/go.jsonl").split("\n") {
+    if line == "" {
+      continue
+    }
+    let t: Try = json.decode(line)
+    let x = cors.allow_with(
+      cors.Settings(
+        origins: t.origins,
+        any_origin: t.any_origin,
+        methods: t.methods,
+        headers: t.headers,
+        exposed: t.exposed,
+        credentials: t.credentials,
+        max_age: t.max_age,
+        private_network: t.private_network,
+      ),
+    )
+    var req = http.incoming(t.method, "/menu")
+    if t.origin != "" {
+      req = req.with_header("Origin", t.origin)
+    }
+    if t.ask_method != "" {
+      req = req.with_header("Access-Control-Request-Method", t.ask_method)
+    }
+    if t.ask_headers != "" {
+      req = req.with_header("Access-Control-Request-Headers", t.ask_headers)
+    }
+    if t.ask_private {
+      req = req.with_header("Access-Control-Request-Private-Network", "true")
+    }
+
+    let asks = t.method == "OPTIONS" and t.ask_method != "" and t.origin != ""
+    var listed = t.method == "OPTIONS"
+    for method in t.methods {
+      listed = listed or method.text() == t.method
+    }
+    if not asks and (not listed or t.origin == "" or t.any_origin) {
+      continue
+    }
+    let res = answer(x, req)
+    for name in NAMES {
+      assert_eq("{line} {name} {header(res, name).lower()}", "{line} {name} {(t.answer[name] ?? "none").lower()}")
+    }
+    same += 1
+  }
+  assert_eq(same, 3151)
+}

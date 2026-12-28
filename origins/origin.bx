@@ -1,0 +1,211 @@
+/*
+  origin: which sites are meant by "https://app.example.com",
+  "https://*.example.com" and "http://localhost:*".
+
+  An origin is a scheme, a host and a port, and nothing else (Fetch standard,
+  "Origin header": the browser writes it, lowercase, without the port that the
+  scheme has by itself). Two are the same when their bytes are. So whatever
+  could never be equal to what a browser writes is an error here, instead of a
+  rule that never works.
+*/
+
+import origins.{hosts}
+
+// Origins with a * in them.
+type Pattern {
+  scheme: String
+
+  // The host is `before`, then something for the *, then `after`.
+  before: String
+  after: String
+  star: Bool
+
+  // The * is all there is before the first dot: a name of one or more parts.
+  // Else it stands for letters, digits and hyphens inside one part.
+  whole: Bool
+
+  // "" for the scheme's own, "*" for any.
+  port: String
+
+  fn fits(self, origin: String) -> Bool {
+    if not origin.starts_with(self.scheme) {
+      return false
+    }
+    let rest = origin.slice(self.scheme.len(), origin.len())
+    let colon = colon_in(rest)
+    let port = colon < rest.len() ? rest.slice(colon + 1, rest.len()) : ""
+    let host = rest.slice(0, colon)
+
+    if self.port == "*" ? (colon < rest.len() and not is_port(port)) : port != self.port or (colon < rest.len() and port == "") {
+      return false
+    }
+    if not self.star {
+      return host == self.before
+    }
+    if host.len() <= self.before.len() + self.after.len() or not host.starts_with(self.before) or not host.ends_with(self.after) {
+      return false
+    }
+    is_name(host.slice(self.before.len(), host.len() - self.after.len()), self.whole)
+  }
+}
+
+// What a text of the settings means: one origin, or some.
+enum Meaning {
+  One(origin: String)
+  Many(pattern: Pattern)
+}
+
+// Where the host ends: at the colon of the port, not at one of an IPv6.
+private fn colon_in(rest: String) -> Int {
+  let from = rest.starts_with("[") ? rest.find("]") ?? 0 : 0
+  for i in from..rest.len() {
+    if rest.byte(i) == 58 {
+      return i
+    }
+  }
+  rest.len()
+}
+
+private fn is_port(text: String) -> Bool {
+  if text == "" or text.len() > 5 or text.byte(0) == 48 {
+    return false
+  }
+  for i in 0..text.len() {
+    if text.byte(i) < 48 or text.byte(i) > 57 {
+      return false
+    }
+  }
+  (text.to_int() ?? 0) < 65_536
+}
+
+// https, chrome-extension, web+app.
+private fn is_scheme(text: String) -> Bool {
+  for i in 0..text.len() {
+    let c = text.byte(i)
+    let letter = c > 96 and c < 123
+    if not letter and (i == 0 or not ((c > 47 and c < 58) or c == 43 or c == 45 or c == 46)) {
+      return false
+    }
+  }
+  true
+}
+
+// Letters, digits, - and _, and with `dots` several of those with a dot
+// between each two.
+private fn is_name(text: String, dots: Bool) -> Bool {
+  var last = 46
+  for i in 0..text.len() {
+    let c = text.byte(i)
+    if c == 46 {
+      if last == 46 or not dots {
+        return false
+      }
+    } else if not ((c > 96 and c < 123) or (c > 47 and c < 58) or c == 45 or c == 95) {
+      return false
+    }
+    last = c
+  }
+  last != 46
+}
+
+// ================================================================ reading the settings
+
+private fn wrong(text: String, why: String) -> Meaning! {
+  return Invalid("cors: \"{text}\" {why}")
+}
+
+// This computer, where http is as safe as https.
+fn is_here(host: String) -> Bool {
+  host == "localhost" or host.ends_with(".localhost") or host.starts_with("127.") or host == "[::1]"
+}
+
+/*
+  Reads one origin of the settings. With `careful`, plain http is an error:
+  whoever is on the same Wi-Fi can write a page of an http site, and it would
+  come in with the visitor's cookies.
+*/
+fn read(text: String, careful: Bool) -> Meaning! {
+  if text == "*" {
+    return wrong(text, "isn't an origin: for any site there is `any_origin: true`")
+  }
+  if text.lower() == "null" {
+    return wrong(text, "is refused: every page can get that origin, from a sandboxed frame or a file")
+  }
+  let all = text.lower()
+  let end = all.find("://") ?? 0
+  if end == 0 {
+    return wrong(text, "has no scheme: write it like https://{text}")
+  }
+  let scheme = all.slice(0, end + 3)
+  if not is_scheme(all.slice(0, end)) {
+    return wrong(text, "has a scheme that no browser knows")
+  }
+  let rest = all.slice(end + 3, all.len())
+  if rest.contains("/") {
+    return wrong(text, "has a path: an origin ends after the host, as in {scheme}{rest.slice(0, rest.find("/") ?? 0)}")
+  }
+
+  let colon = colon_in(rest)
+  let host = rest.slice(0, colon)
+  var port = colon < rest.len() ? rest.slice(colon + 1, rest.len()) : ""
+  if colon < rest.len() and port != "*" and not is_port(port) {
+    return wrong(text, "has a port that is no number from 1 to 65535")
+  }
+  if (scheme == "https://" and port == "443") or (scheme == "http://" and port == "80") {
+    port = ""
+  }
+  if careful and scheme == "http://" and not is_here(host) {
+    return wrong(text, "is plain http, which anybody on the way can change, and it would come with cookies or into your network: use https, or say `http_origins: true`")
+  }
+  if host.starts_with("[") {
+    return read_ipv6(text, scheme, host, port)
+  }
+  if not is_name(host.replace("*", "x"), true) {
+    return wrong(text, "isn't an origin: it's a scheme, a host and perhaps a port, like https://app.example.com:8443 (a name with accents in its xn-- form)")
+  }
+  if host.contains("*") {
+    return read_star(text, scheme, host, port)
+  }
+  if port == "*" { Many(Pattern(scheme, host, "", false, false, port)) } else { One(port == "" ? scheme + host : "{scheme}{host}:{port}") }
+}
+
+private fn read_ipv6(text: String, scheme: String, host: String, port: String) -> Meaning! {
+  for i in 1..host.len() - 1 {
+    if not "0123456789abcdef:.".contains(host.slice(i, i + 1)) {
+      return wrong(text, "isn't an IPv6 address")
+    }
+  }
+  if not host.ends_with("]") or host.len() < 4 {
+    return wrong(text, "isn't an IPv6 address")
+  }
+  if port == "*" { Many(Pattern(scheme, host, "", false, false, port)) } else { One(port == "" ? scheme + host : "{scheme}{host}:{port}") }
+}
+
+/*
+  A host with a *. What stands after it must be a name that belongs to one
+  owner, dot included: "*example.com" is also evil-example.com, and
+  "*.github.io" is everybody.
+*/
+private fn read_star(text: String, scheme: String, host: String, port: String) -> Meaning! {
+  let at = host.find("*") ?? 0
+  let after = host.slice(at + 1, host.len())
+  if after.contains("*") {
+    return wrong(text, "has two *: one is the most")
+  }
+  let dot = after.find(".") ?? after.len()
+  if dot == after.len() {
+    return wrong(text, "ends with a *, so it's anybody's name")
+  }
+  let owner = after.slice(dot + 1, after.len())
+  if dot > 0 and not owner.contains(".") and owner != "localhost" {
+    return wrong(text, "is also evil-{after}: write a dot after the *, as in {scheme}*.{after}")
+  }
+  let last = owner.split(".").last() ?? ""
+  if (last.to_int() ?? -1) >= 0 {
+    return wrong(text, "is an address of numbers, whose parts have no owner: name each one")
+  }
+  if hosts.is_shared(owner) {
+    return wrong(text, "lets strangers in: anybody can get a name under {owner}. Name each site, or decide with `test`")
+  }
+  Many(Pattern(scheme, host.slice(0, at), after, true, at == 0 and dot == 0, port))
+}

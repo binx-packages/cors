@@ -1,0 +1,70 @@
+/*
+  speed: what this package adds to a request, beside rs/cors and tower-http.
+  bench/run.sh runs all of them.
+*/
+
+import cors
+import http
+import time
+
+let ROUNDS = 40
+let TIMES = 5_000
+
+// What a browser sends with every request.
+let HEAD = [
+  ["Host", "api.example.com"],
+  ["Connection", "keep-alive"],
+  ["User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"],
+  ["Accept", "*/*"],
+  ["Sec-Fetch-Site", "same-site"],
+  ["Sec-Fetch-Mode", "cors"],
+  ["Sec-Fetch-Dest", "empty"],
+  ["Referer", "https://app.example.com/"],
+  ["Accept-Encoding", "gzip, deflate, br, zstd"],
+  ["Accept-Language", "fr-CA,fr;q=0.9,en;q=0.8"],
+]
+
+fn hello(_req: http.Request) -> http.Response {
+  http.text("bonjour")
+}
+
+fn measure(name: String, server: fn(http.Request) -> http.Response, req: http.Request) {
+  var best = 9_000_000_000_000
+  var sum = 0
+  for _round in 0..ROUNDS {
+    let start = time.now_ns()
+    for _i in 0..TIMES {
+      sum += server(req).headers.len()
+    }
+    let took = time.now_ns() - start
+    best = took < best ? took : best
+  }
+  print("{name}\t{best / TIMES}\t{sum / ROUNDS / TIMES > 0 ? "" : "?"}")
+}
+
+fn main() -> ! {
+  let x = cors.allow_with(
+    cors.Settings(
+      origins: ["https://app.example.com", "https://admin.example.com", "https://*.shops.example.com"],
+      methods: ["GET", "POST", "PUT", "DELETE"],
+      headers: ["Content-Type", "X-Shop"],
+      exposed: ["X-Total"],
+      credentials: true,
+    ),
+  )
+  let server = x.over(hello)
+
+  var plain = http.incoming("GET", "/menu")
+  for h in HEAD {
+    plain = plain.with_header(h[0], h[1])
+  }
+  let page = plain.with_header("Origin", "https://app.example.com")
+  measure("The site's own page (no Origin)", server, plain)
+  measure("An allowed site", server, page)
+  measure("An allowed site, by a pattern", server, plain.with_header("Origin", "https://laval.shops.example.com"))
+  measure("Another site", server, plain.with_header("Origin", "https://evil.example"))
+
+  var asks = page.with_header("Access-Control-Request-Method", "PUT").with_header("Access-Control-Request-Headers", "content-type,x-shop")
+  asks.method = "OPTIONS"
+  measure("A preflight", server, asks)
+}
