@@ -1,6 +1,6 @@
 # cors
 
-Which other sites may call your web server from a browser, for [BinX](https://binx-lang.org). It's what `config/cors.php` is in Laravel.
+Which other sites may call your web server from a browser, for [BinX](https://binx-lang.org). Nobody is allowed until you name them.
 
 A browser doesn't let a page of `https://app.example.com` read the answers of `https://api.example.com`, unless the API says that it may. This package says it.
 
@@ -42,7 +42,7 @@ It imports `http`, which counts as using the network: that is what `binx allow` 
 - [`over` and `protect`](#over-and-protect)
 - [When it doesn't work](#when-it-doesnt-work)
 - [From Laravel](#from-laravel)
-- [Compared with Go, Rust and Laravel](#compared-with-go-rust-and-laravel)
+- [Compared with other libraries](#compared-with-other-libraries)
 - [Speed](#speed)
 - [Limits](#limits)
 - [Tests](#tests)
@@ -171,7 +171,7 @@ For your log, `x.refusal(req)` gives that text for any request.
 
 Laravel allows every site until you say otherwise; here nobody is allowed until you name them.
 
-## Compared with Go, Rust and Laravel
+## Compared with other libraries
 
 [rs/cors](https://github.com/rs/cors) 1.11, [tower-http](https://crates.io/crates/tower-http) 0.7 and [fruitcake/php-cors](https://github.com/fruitcake/php-cors), which Laravel uses.
 
