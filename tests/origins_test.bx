@@ -196,3 +196,7 @@ fn test_a_cloud_is_everybodys_at_every_depth() {
     }
   }
 }
+
+fn test_an_accent_in_an_ipv6_address() {
+  assert(says("https://[::é]").contains("isn't an IPv6 address"))
+}

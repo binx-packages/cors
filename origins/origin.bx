@@ -171,7 +171,7 @@ fn read(text: String, careful: Bool) -> Meaning! {
 
 private fn read_ipv6(text: String, scheme: String, host: String, port: String) -> Meaning! {
   for i in 1..host.len() - 1 {
-    if not "0123456789abcdef:.".contains(host.slice(i, i + 1)) {
+    if host.byte(i) >= 128 or not "0123456789abcdef:.".contains(host.slice(i, i + 1)) {
       return wrong(text, "isn't an IPv6 address")
     }
   }
